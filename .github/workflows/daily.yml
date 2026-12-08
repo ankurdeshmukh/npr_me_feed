@@ -1,13 +1,6 @@
 name: Build Morning Edition feed
 
 on:
-  schedule:
-    # Times are UTC: six runs between about 4:45 and 6:45 AM Eastern, in both
-    # standard and daylight time. GitHub's scheduler can run late, so it runs
-    # several times; each run only adds stories that weren't in the feed yet.
-    - cron: "45 9,10 * * *"
-    - cron: "15 10,11 * * *"
-    - cron: "40 10,11 * * *"
   workflow_dispatch: {}   # lets you run it by hand from the Actions tab
 
 permissions:
