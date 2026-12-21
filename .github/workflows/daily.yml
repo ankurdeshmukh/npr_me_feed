@@ -33,6 +33,7 @@ jobs:
         env:
           SITE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
           FEED_TITLE: My Morning Edition
+          SOURCE_FEED_URL: ${{ secrets.SOURCE_FEED_URL }}
         run: python build_feed.py --out docs
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
