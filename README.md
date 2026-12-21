@@ -20,8 +20,8 @@ variables → Actions).
 
 ## How it runs
 
-- It runs six times between about 4:45 and 6:45 AM Eastern, so the feed is
-  ready before 7. Each run only adds stories that weren't in the feed yet.
+- It runs at 7:15 and 9:15 AM Eastern on weekdays. The second run adds any
+  stories that weren't in the feed yet. GitHub can start runs late.
 - The feed holds only the latest day NPR has posted: today's on a weekday once
   it's up, otherwise the last weekday's. Earlier days drop off.
 - To rename the show, change `FEED_TITLE` in the same file.
