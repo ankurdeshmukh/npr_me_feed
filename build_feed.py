@@ -21,22 +21,33 @@ import json
 import os
 import re
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as XML
 from email.utils import format_datetime
 from pathlib import Path
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, quoteattr
 from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
 FEED_TITLE = os.environ.get("FEED_TITLE", "My Morning Edition")
 SITE_URL = os.environ.get("SITE_URL", "")  # e.g. https://you.github.io/npr-me-feed
+AUDIO_HOST = "ondemand.npr.org"
+
+
+def _is_https(url: str) -> bool:
+    return urllib.parse.urlsplit(url).scheme == "https"
 
 
 def fetch(url: str) -> bytes:
+    # The URL holds an API key, so it is never put in an error message.
+    if not _is_https(url):
+        raise ValueError("the source URL must start with https://")
     req = urllib.request.Request(url, headers={"User-Agent": "npr-me-feed"})
     with urllib.request.urlopen(req, timeout=30) as r:
+        if not _is_https(r.geturl()):
+            raise ValueError("the source redirected away from https")
         return r.read()
 
 
@@ -52,33 +63,49 @@ def _key(u: str) -> str:
 
 
 def _int(s: str | None) -> int:
-    return int(s) if s and s.isdigit() else 0
+    return int(s) if s and s.isdecimal() else 0
+
+
+def _parse_item(item: XML.Element) -> tuple[dt.date, dict] | None:
+    """Return (broadcast day, story), or None if this isn't a usable ME story."""
+    enclosure = item.find("enclosure")
+    if enclosure is None:
+        return None
+    url = enclosure.get("url", "")
+    parts = urllib.parse.urlsplit(url)
+    # Only pass on audio that really comes from NPR, over https.
+    if parts.scheme != "https" or parts.netloc.lower() != AUDIO_HOST:
+        return None
+    m = ME_AUDIO_RE.search(_key(url))
+    if not m:
+        return None
+    # The day comes from the file name; pubDate can be a day or more off.
+    day = dt.datetime.strptime(m.group(1), "%Y%m%d").date()
+    query = urllib.parse.parse_qs(parts.query)
+    guid = (item.findtext("guid") or "").strip()
+    return day, {
+        "title": (item.findtext("title") or "").strip(),
+        "audio": url,
+        "story_url": guid if guid.startswith("https://") else "",
+        "duration": _int(item.findtext(f"{ITUNES}duration")),
+        "length": _int(enclosure.get("length")),
+        # position within the broadcast
+        "segment": _int(query.get("seg", [""])[0]),
+    }
 
 
 def parse_stories(source: bytes | str) -> dict[dt.date, list[dict]]:
     """Return Morning Edition stories by broadcast day, each day in air order."""
     days: dict[dt.date, dict[str, dict]] = {}
     for item in XML.fromstring(source).iter("item"):
-        enclosure = item.find("enclosure")
-        if enclosure is None:
+        try:
+            parsed = _parse_item(item)
+        except ValueError as e:  # one bad item must not stop the feed
+            print(f"Skipped a malformed item: {type(e).__name__}", file=sys.stderr)
             continue
-        url = enclosure.get("url", "")
-        m = ME_AUDIO_RE.search(_key(url))
-        if not m:
-            continue
-        # The day comes from the file name; pubDate can be a day or more off.
-        day = dt.datetime.strptime(m.group(1), "%Y%m%d").date()
-        query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
-        guid = (item.findtext("guid") or "").strip()
-        days.setdefault(day, {})[_key(url)] = {
-            "title": (item.findtext("title") or "").strip(),
-            "audio": url,
-            "story_url": guid if guid.startswith("http") else "",
-            "duration": _int(item.findtext(f"{ITUNES}duration")),
-            "length": _int(enclosure.get("length")),
-            # position within the broadcast
-            "segment": _int(query.get("seg", [""])[0]),
-        }
+        if parsed:
+            day, story = parsed
+            days.setdefault(day, {})[_key(story["audio"])] = story
     return {day: sorted(found.values(), key=lambda s: s["segment"])
             for day, found in sorted(days.items())}
 
@@ -100,7 +127,7 @@ def build_rss(items: list[dict], site: str) -> str:
         "<itunes:block>Yes</itunes:block>",
     ]
     if art:
-        parts.append(f'<itunes:image href="{escape(art)}"/>')
+        parts.append(f"<itunes:image href={quoteattr(art)}/>")
     for it in items:
         pub = format_datetime(dt.datetime.fromisoformat(it["pub"]))
         desc = it.get("story_url") or ""
@@ -109,7 +136,7 @@ def build_rss(items: list[dict], site: str) -> str:
             f"<title>{escape(it['episode_title'])}</title>",
             f'<guid isPermaLink="false">{escape(it["guid"])}</guid>',
             f"<pubDate>{pub}</pubDate>",
-            f'<enclosure url="{escape(it["audio"])}" length="{it.get('length', 0)}" type="audio/mpeg"/>',
+            f'<enclosure url={quoteattr(it["audio"])} length="{it.get('length', 0)}" type="audio/mpeg"/>',
             f"<description>{escape(desc)}</description>",
         ]
         if it.get("story_url"):
@@ -162,7 +189,14 @@ def main() -> int:
     state_path = out / "state.json"
     state = json.loads(state_path.read_text()) if state_path.exists() else []
 
-    days = parse_stories(fetch(source_url))
+    try:
+        source = fetch(source_url)
+    except Exception as e:  # messages from urllib can repeat the URL and its key
+        status = f" {e.code}" if isinstance(e, urllib.error.HTTPError) else ""
+        print(f"Could not fetch the source feed: {type(e).__name__}{status}. "
+              "Check that SOURCE_FEED_URL is a working https:// URL.", file=sys.stderr)
+        return 1
+    days = parse_stories(source)
     day = dt.date.fromisoformat(a.date) if a.date else max(days, default=None)
     if day not in days:
         print("No Morning Edition stories found in the source feed.", file=sys.stderr)

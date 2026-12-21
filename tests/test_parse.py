@@ -45,6 +45,34 @@ def test_parse_and_feed():
     assert [x["day"] for x in newer] == ["2026-11-18"]
 
 
+def test_hostile_input():
+    def source(url, duration="1"):
+        return ('<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>'
+                f"<item><title>t</title><enclosure url='{url}' length='1'/>"
+                f"<itunes:duration>{duration}</itunes:duration></item></channel></rss>")
+
+    good = f"{BASE}/me/2026/11/20261117_me_x.mp3"
+    for url in (good.replace("https:", "http:"),
+                good.replace("ondemand.npr.org", "evil.example"),
+                good.replace("20261117_me", "20261399_me"),
+                "https://[bad/20261117_me_x.mp3"):
+        assert bf.parse_stories(source(url)) == {}, url
+    assert bf.parse_stories(source(good, "\u00b2"))[DAY][0]["duration"] == 0
+    # a quote in a link stays inside its attribute
+    days = bf.parse_stories(source(good + '?q=" injected="1'))
+    rss = bf.build_rss(bf.merge([], DAY, days[DAY]), "")
+    enclosure = xml.dom.minidom.parseString(rss).getElementsByTagName("enclosure")[0]
+    assert not enclosure.hasAttribute("injected")
+    for url in ("file:///etc/hosts", "http://example.com", "notaurl"):
+        try:
+            bf.fetch(url)
+        except ValueError as e:
+            assert url not in str(e)
+        else:
+            raise AssertionError(url)
+
+
 if __name__ == "__main__":
     test_parse_and_feed()
+    test_hostile_input()
     print("ok")
